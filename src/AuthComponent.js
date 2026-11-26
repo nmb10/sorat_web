@@ -6,6 +6,33 @@ import PropTypes from 'prop-types'
 import trn from './translations'
 import spinner from './spinner1.png'
 
+const AUTH_REQUEST_TIMEOUT_MS = 15000
+
+// POST to auth API with a timeout, so a dead/slow connection fails in a bounded time.
+const postAuth = (body) => {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), AUTH_REQUEST_TIMEOUT_MS)
+  return fetch('/api/v1/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: controller.signal
+  })
+    .then((response) => {
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`)
+      }
+      return response.json()
+    })
+    .catch((error) => {
+      if (error.name === 'AbortError') {
+        throw new Error('Server did not respond in time. Check your connection.')
+      }
+      throw error
+    })
+    .finally(() => clearTimeout(timeoutId))
+}
+
 export const AuthComponent = ({ authenticatedUserEmail }) => {
   const isAuthenticated = authenticatedUserEmail !== null
   const userLanguage = 'en' // FIXME:
@@ -26,20 +53,9 @@ export const AuthComponent = ({ authenticatedUserEmail }) => {
 
   const handleLogout = (e) => {
     e.preventDefault()
-    const requestOptions = {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method: 'otp', command: 'logout', email: email })
-    }
+    setError('')
     setWaitingResponse(true)
-    fetch('/api/v1/auth', requestOptions)
-      .then((response) => {
-        setWaitingResponse(false)
-        if (!response.ok) {
-          throw new Error(`HTTP error! Status: ${response.status}`)
-        }
-        return response.json()
-      })
+    postAuth({ method: 'otp', command: 'logout', email: email })
       .then(data => {
         window.location.reload()
         setStep('')
@@ -47,6 +63,7 @@ export const AuthComponent = ({ authenticatedUserEmail }) => {
       .catch((error) => {
         setError(`Could not logout. Error: ${error.message}`)
       })
+      .finally(() => setWaitingResponse(false))
   }
 
   // Auto-focus OTP fields when reaching that step
@@ -69,26 +86,16 @@ export const AuthComponent = ({ authenticatedUserEmail }) => {
     }
     // Trigger API call to send OTP here
 
+    setError('')
     setWaitingResponse(true)
-    const requestOptions = {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method: 'otp', command: 'send', email: email })
-    }
-    fetch('/api/v1/auth', requestOptions)
-      .then((response) => {
-        setWaitingResponse(false)
-        if (!response.ok) {
-          throw new Error(`HTTP error! Status: ${response.status}`)
-        }
-        return response.json()
-      })
+    postAuth({ method: 'otp', command: 'send', email: email })
       .then(data => {
         setStep('OTP')
       })
       .catch((error) => {
         setError(`Failed to send OTP code. Error: ${error.message}`)
       })
+      .finally(() => setWaitingResponse(false))
   }
 
   // Phase 2: Handle OTP Changes
@@ -134,20 +141,12 @@ export const AuthComponent = ({ authenticatedUserEmail }) => {
   }
 
   const handleOtpVerify = (code) => {
-    const requestOptions = {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method: 'otp', command: 'verify', code: code })
+    if (waitingResponse) {
+      return
     }
+    setError('')
     setWaitingResponse(true)
-    fetch('/api/v1/auth', requestOptions)
-      .then((response) => {
-        setWaitingResponse(false)
-        if (!response.ok) {
-          throw new Error(`HTTP error! Status: ${response.status}`)
-        }
-        return response.json()
-      })
+    postAuth({ method: 'otp', command: 'verify', code: code })
       .then(data => {
         if (data.is_verified) {
           setStep('SUCCESS') // authenticate instead.
@@ -160,6 +159,7 @@ export const AuthComponent = ({ authenticatedUserEmail }) => {
       .catch((error) => {
         setError(`Could not verify OTP code. Error: ${error.message}`)
       })
+      .finally(() => setWaitingResponse(false))
   }
 
   // Phase 3: Success verification (valid code given)
@@ -269,15 +269,24 @@ export const AuthComponent = ({ authenticatedUserEmail }) => {
                 onChange={(e) => handleOtpChange(e, index)}
                 onKeyDown={(e) => handleOtpKeyDown(e, index)}
                 onPaste={handleOtpPaste}
+                disabled={waitingResponse}
                 style={{ width: '40px', color: 'white' }}
                 className="w-12 h-12 text-center text-xl font-bold border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
               />
             ))}
           </div>
 
+          {waitingResponse && (
+            <p className="text-center" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+              {spinnerImg}
+              {trn(userLanguage, 'Checking code...')}
+            </p>
+          )}
+
           <div className="text-center">
             <button
               type="button"
+              disabled={waitingResponse}
               onClick={() => setStep('EMAIL')}
               className="text-sm text-blue-600 hover:underline font-medium" >
               ← Change email address
